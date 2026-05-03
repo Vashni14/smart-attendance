@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Teacher Dashboard — Smart Attendance</title>
+  <link rel="stylesheet" href="../css/styles.css">
+</head>
+<body>
+
+<nav class="navbar">
+  <div class="nav-brand">🎓 Smart Attendance</div>
+  <div class="nav-right">
+    <div class="nav-user">
+      <span id="nav-name"></span>
+      <span class="role-badge role-teacher">Teacher</span>
+    </div>
+    <button class="btn btn-gray btn-sm" onclick="doLogout()">Logout</button>
+  </div>
+</nav>
+
+<div class="container">
+
+  <div>
+    <div class="page-title">Teacher Dashboard</div>
+    <div class="page-desc">Generate a QR code for your lecture. Students scan it to mark attendance.</div>
+  </div>
+
+  <!-- Stats -->
+  <div class="stats-grid">
+    <div class="stat-card blue">
+      <div class="stat-label">Total Lectures</div>
+      <div class="stat-value" id="t-lectures">—</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-label">Total Present</div>
+      <div class="stat-value" id="t-present">—</div>
+    </div>
+    <div class="stat-card amber">
+      <div class="stat-label">Low Attendance</div>
+      <div class="stat-value" id="t-low">—</div>
+      <div class="stat-sub">students &lt;75%</div>
+    </div>
+  </div>
+
+  <!-- Generate QR -->
+  <div class="card">
+    <div class="card-header"><h3>📋 Generate QR Code</h3></div>
+    <div style="padding:20px;display:flex;flex-direction:column;gap:14px">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Subject Name</label>
+          <input type="text" id="inp-subject" placeholder="e.g. Cloud Computing">
+        </div>
+        <div class="form-group">
+          <label>QR Valid For</label>
+          <select id="inp-duration">
+            <option value="5">5 minutes</option>
+            <option value="10" selected>10 minutes</option>
+            <option value="15">15 minutes</option>
+            <option value="30">30 minutes</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Lecture Notes (optional)</label>
+        <input type="text" id="inp-notes" placeholder="e.g. Topic: Serverless Architecture">
+      </div>
+      <button class="btn btn-primary" id="btn-gen" onclick="generateQR()">🔲 Generate QR Code</button>
+      <div class="alert" id="gen-msg"></div>
+    </div>
+  </div>
+
+  <!-- QR display -->
+  <div class="card" id="qr-card" style="display:none">
+    <div class="card-header">
+      <h3>📱 Show this QR to students</h3>
+      <span id="qr-status" class="badge badge-green">Active</span>
+    </div>
+    <div class="qr-wrapper">
+      <div class="qr-canvas" id="qr-canvas"></div>
+      <div class="qr-info">
+        <p><strong>Subject:</strong> <span id="qr-subject"></span></p>
+        <p style="margin-top:4px"><strong>Lecture ID:</strong><br>
+          <code id="qr-lid" style="font-size:11px;word-break:break-all;background:#f1f5f9;padding:4px 8px;border-radius:5px;display:inline-block;margin-top:4px;font-family:'DM Mono',monospace"></code>
+        </p>
+        <div>
+          <strong style="font-size:12px">Expires in:</strong>
+          <div class="timer-wrap" style="margin-top:4px">
+            <div class="timer-badge" id="qr-timer">—:——</div>
+          </div>
+          <div id="qr-expired" style="display:none;color:#dc2626;font-weight:600;font-size:13px;margin-top:8px">
+            ⚠️ QR Expired — generate a new one.
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+          <button class="btn btn-outline btn-sm" onclick="viewAttendance()">👥 View Attendance</button>
+          <button class="btn btn-gray btn-sm"    onclick="exportPDF()">📄 Export PDF</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Attendance list for current lecture -->
+  <div class="card" id="attend-card" style="display:none">
+    <div class="card-header">
+      <h3>👥 Students Present — <span id="attend-subject"></span></h3>
+      <span id="attend-count" class="badge badge-blue">0 students</span>
+    </div>
+
+    <!-- Low attendance warning -->
+    <div id="low-warn" style="display:none;padding:0 20px 16px">
+      <div class="warning-banner">
+        <span class="icon">⚠️</span>
+        <div>
+          <strong>Students with low overall attendance:</strong>
+          <div id="low-list" style="font-size:12px;margin-top:4px"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>#</th><th>Student Name</th><th>Email</th><th>Marked At</th><th>Status</th></tr>
+        </thead>
+        <tbody id="attend-tbody">
+          <tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:20px">Click "View Attendance"</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div><!-- /container -->
+
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/auth.js"></script>
+<script>
+  // ── Auth guard ────────────────────────────────────────────────
+  if (!localStorage.getItem('id_token')) {
+    window.location.href = '../index.html';
+  }
+
+  var userEmail  = localStorage.getItem('user_email');
+  var userName   = localStorage.getItem('user_name') || 'Teacher';
+  var curLid     = '';
+  var curSubject = '';
+  var attendData = [];
+  var timerInt   = null;
+  var THRESHOLD  = CONFIG.ATTENDANCE_WARNING_THRESHOLD || 75;
+
+  document.getElementById('nav-name').textContent = userName;
+
+  function doLogout() { localStorage.clear(); window.location.href = '../index.html'; }
+
+  function showMsg(text, type) {
+    var el = document.getElementById('gen-msg');
+    el.textContent = text;
+    el.className = 'alert alert-' + type + ' show';
+  }
+
+  // ── Load teacher stats ────────────────────────────────────────
+  async function loadStats() {
+    try {
+      var data = await apiCall('/get-stats?teacher_id=' + encodeURIComponent(userEmail));
+      document.getElementById('t-lectures').textContent = data.total_lectures || 0;
+      document.getElementById('t-present').textContent  = data.total_present  || 0;
+      document.getElementById('t-low').textContent      = data.low_attendance_count || 0;
+    } catch(e) {
+      console.error('loadStats error:', e.message);
+    }
+  }
+
+  // ── Generate QR ───────────────────────────────────────────────
+  async function generateQR() {
+    var subject = document.getElementById('inp-subject').value.trim();
+    var dur     = parseInt(document.getElementById('inp-duration').value);
+    var notes   = document.getElementById('inp-notes').value.trim();
+    if (!subject) return showMsg('Please enter a subject name.', 'error');
+
+    var btn = document.getElementById('btn-gen');
+    btn.disabled = true; btn.textContent = 'Generating…';
+
+    try {
+      var data = await apiCall('/generate-qr', 'POST', {
+        subject:       subject,
+        teacher_id:    userEmail,
+        teacher_name:  userName,
+        valid_minutes: dur,
+        notes:         notes,
+      });
+
+      curLid     = data.lecture_id;
+      curSubject = subject;
+
+      // Build QR URL pointing to the student page with lecture_id
+      var qrUrl = CONFIG.S3_URL + '/pages/student.html?lecture_id=' + data.lecture_id;
+
+      // Render QR code
+      var canvas = document.getElementById('qr-canvas');
+      canvas.innerHTML = '';
+      new QRCode(canvas, {
+        text:         qrUrl,
+        width:        200,
+        height:       200,
+        correctLevel: QRCode.CorrectLevel.H,
+      });
+
+      document.getElementById('qr-subject').textContent   = subject;
+      document.getElementById('qr-lid').textContent       = data.lecture_id;
+      document.getElementById('qr-expired').style.display = 'none';
+      document.getElementById('qr-status').textContent    = 'Active';
+      document.getElementById('qr-status').className      = 'badge badge-green';
+
+      // Countdown timer
+      clearInterval(timerInt);
+      var expiry = data.expires_at * 1000;
+      function tick() {
+        var rem = expiry - Date.now();
+        var el  = document.getElementById('qr-timer');
+        if (rem <= 0) {
+          clearInterval(timerInt);
+          el.textContent = '0:00'; el.className = 'timer-badge expired';
+          document.getElementById('qr-expired').style.display = 'block';
+          document.getElementById('qr-status').textContent    = 'Expired';
+          document.getElementById('qr-status').className      = 'badge badge-red';
+          return;
+        }
+        var m = Math.floor(rem / 60000);
+        var s = Math.floor((rem % 60000) / 1000);
+        el.textContent = m + ':' + (s < 10 ? '0' : '') + s;
+        el.className   = 'timer-badge' + (rem < 60000 ? ' warning' : '');
+      }
+      tick();
+      timerInt = setInterval(tick, 1000);
+
+      document.getElementById('qr-card').style.display     = 'block';
+      document.getElementById('attend-card').style.display  = 'none';
+      showMsg('✅ QR generated! Valid for ' + dur + ' minutes.', 'success');
+      loadStats();
+
+    } catch(e) {
+      showMsg('❌ ' + e.message, 'error');
+    }
+    btn.disabled = false; btn.textContent = '🔲 Generate QR Code';
+  }
+
+  // ── View attendance for current lecture ───────────────────────
+  // BUG FIX: errors are now shown in the table, not swallowed by alert().
+  // Lambda getAttendance.js also fixed: ScanIndexForward removed, GSI fallback added.
+  async function viewAttendance() {
+    if (!curLid) return showMsg('Generate a QR code first.', 'error');
+
+    var tbody = document.getElementById('attend-tbody');
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:20px">Loading…</td></tr>';
+    document.getElementById('attend-card').style.display = 'block';
+    document.getElementById('attend-subject').textContent = curSubject;
+
+    try {
+      var data = await apiCall('/get-attendance?lecture_id=' + encodeURIComponent(curLid));
+      console.log('attendance response:', JSON.stringify(data));
+      attendData = data.records || [];
+
+      document.getElementById('attend-count').textContent = attendData.length + ' student(s)';
+
+      if (!attendData.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:20px">No students have marked attendance yet</td></tr>';
+        document.getElementById('low-warn').style.display = 'none';
+        return;
+      }
+
+      // Low attendance warning (overall_percentage not available here — that's OK)
+      document.getElementById('low-warn').style.display = 'none';
+
+      tbody.innerHTML = attendData.map(function(r, i) {
+        return '<tr>' +
+          '<td>' + (i + 1) + '</td>' +
+          '<td><strong>' + (r.student_name  || '-') + '</strong></td>' +
+          '<td style="font-size:12px;color:#64748b">' + (r.student_email || '-') + '</td>' +
+          '<td style="font-size:12px">' + (r.marked_at || '-') + '</td>' +
+          '<td><span class="badge badge-green">Present</span></td>' +
+        '</tr>';
+      }).join('');
+
+    } catch(e) {
+      console.error('viewAttendance error:', e);
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#dc2626;padding:20px">❌ Error: ' + e.message + '</td></tr>';
+    }
+  }
+
+  // ── Export PDF ─────────────────────────────────────────────────
+  function exportPDF() {
+    if (!attendData.length) return alert('Load attendance first.');
+    var doc   = new window.jspdf.jsPDF();
+    var today = new Date().toLocaleDateString('en-IN');
+    doc.setFillColor(30, 41, 59); doc.rect(0, 0, 210, 30, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFontSize(16); doc.setFont(undefined, 'bold');
+    doc.text('Lecture Attendance Report', 14, 13);
+    doc.setFontSize(10); doc.setFont(undefined, 'normal');
+    doc.text('Subject: ' + curSubject + '  |  Teacher: ' + userName + '  |  ' + today, 14, 23);
+    var y = 42;
+    doc.setTextColor(30, 41, 59); doc.setFillColor(243, 244, 246); doc.rect(14, y - 6, 182, 8, 'F');
+    doc.setFont(undefined, 'bold'); doc.setFontSize(9);
+    ['#', 'Student Name', 'Email', 'Time', 'Status'].forEach(function(h, i) {
+      doc.text(h, [14, 22, 80, 148, 178][i], y);
+    });
+    y += 6; doc.setFont(undefined, 'normal');
+    attendData.forEach(function(r, i) {
+      if (y > 270) { doc.addPage(); y = 20; }
+      if (i % 2 === 0) { doc.setFillColor(249, 250, 251); doc.rect(14, y - 5, 182, 7, 'F'); }
+      doc.setFontSize(8); doc.setTextColor(30, 41, 59);
+      doc.text(String(i + 1), 14, y);
+      doc.text((r.student_name  || '').substring(0, 25), 22, y);
+      doc.text((r.student_email || '').substring(0, 28), 80, y);
+      var parts = (r.marked_at || '').split(', ');
+      doc.text(parts[1] || '', 148, y);
+      doc.setTextColor(22, 163, 74); doc.text('Present', 178, y);
+      y += 7;
+    });
+    doc.save('lecture-' + curSubject.replace(/ /g, '_') + '-' + today + '.pdf');
+  }
+
+  // ── Init ──────────────────────────────────────────────────────
+  window.onload = function() { loadStats(); };
+</script>
+</body>
+</html>

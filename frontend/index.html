@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Smart Attendance — Login</title>
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+<div class="auth-page">
+  <div class="auth-card">
+    <div class="auth-logo">🎓</div>
+    <h1 class="auth-title">Smart Attendance</h1>
+    <p class="auth-sub">QR-based Cloud Attendance System</p>
+
+    <div class="tabs">
+      <button class="tab active" id="tab-login"  onclick="switchTab('login')">Login</button>
+      <button class="tab"        id="tab-signup" onclick="switchTab('signup')">Sign Up</button>
+    </div>
+
+    <!-- LOGIN -->
+    <div id="pane-login" style="display:flex;flex-direction:column;gap:14px">
+      <div class="form-group">
+        <label>Email address</label>
+        <input type="email" id="l-email" placeholder="you@college.edu" autocomplete="email">
+      </div>
+      <div class="form-group">
+        <label>Password</label>
+        <input type="password" id="l-pass" placeholder="••••••••" autocomplete="current-password">
+      </div>
+      <div class="form-group">
+        <label>Login as</label>
+        <select id="l-role">
+          <option value="student">Student</option>
+          <option value="teacher">Teacher</option>
+          <option value="admin">HOD / Admin</option>
+        </select>
+      </div>
+      <button class="btn btn-primary" onclick="doLogin()" id="btn-login">Login</button>
+      <div class="alert" id="login-msg"></div>
+    </div>
+
+    <!-- SIGN UP -->
+    <div id="pane-signup" style="display:none;flex-direction:column;gap:14px">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Full name</label>
+          <input type="text" id="s-name" placeholder="Your name">
+        </div>
+        <div class="form-group">
+          <label>Role</label>
+          <select id="s-role">
+            <option value="student">Student</option>
+            <option value="teacher">Teacher</option>
+            <option value="admin">HOD / Admin</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Email address</label>
+        <input type="email" id="s-email" placeholder="you@college.edu">
+      </div>
+      <div class="form-group">
+        <label>Password (min 8 characters)</label>
+        <input type="password" id="s-pass" placeholder="••••••••">
+      </div>
+      <button class="btn btn-primary" onclick="doSignup()" id="btn-signup">Create Account</button>
+      <div class="alert" id="signup-msg"></div>
+
+      <!-- Verify step -->
+      <div id="verify-step" style="display:none;padding-top:18px;border-top:1px solid #e2e8f0;display:none;flex-direction:column;gap:10px">
+        <p style="font-size:13px;color:#4b5563">📧 Enter the 6-digit code sent to your email:</p>
+        <input type="text" id="v-code" placeholder="1 2 3 4 5 6"
+               style="text-align:center;letter-spacing:8px;font-size:22px;font-weight:700">
+        <button class="btn btn-success" onclick="doVerify()">Verify Email</button>
+        <div class="alert" id="verify-msg"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/amazon-cognito-identity-js/dist/amazon-cognito-identity.min.js"></script>
+<script src="js/config.js"></script>
+<script src="js/auth.js"></script>
+<script>
+  // Redirect if already logged in
+  (function() {
+    var tok = localStorage.getItem('id_token');
+    if (tok) {
+      var role = localStorage.getItem('user_role');
+      window.location.href = role === 'teacher' ? 'pages/teacher.html'
+                           : role === 'admin'   ? 'pages/admin.html'
+                           : 'pages/student.html';
+    }
+  })();
+
+  var pendingEmail = '';
+
+  function switchTab(tab) {
+    document.getElementById('tab-login').classList.toggle('active', tab === 'login');
+    document.getElementById('tab-signup').classList.toggle('active', tab === 'signup');
+    document.getElementById('pane-login').style.display  = tab === 'login'  ? 'flex' : 'none';
+    document.getElementById('pane-signup').style.display = tab === 'signup' ? 'flex' : 'none';
+  }
+
+  function showMsg(id, text, type) {
+    var el = document.getElementById(id);
+    el.textContent = text;
+    el.className = 'alert alert-' + type + ' show';
+  }
+
+  function doLogin() {
+    var email = document.getElementById('l-email').value.trim();
+    var pass  = document.getElementById('l-pass').value;
+    var role  = document.getElementById('l-role').value;
+    if (!email || !pass) return showMsg('login-msg', 'Please fill all fields.', 'error');
+    var btn = document.getElementById('btn-login');
+    btn.disabled = true; btn.textContent = 'Logging in…';
+    cognitoLogin(email, pass,
+      function() {
+        // Override role from form (custom:role attribute may differ for old users)
+        localStorage.setItem('user_role', role);
+        var dest = role === 'teacher' ? 'pages/teacher.html'
+                 : role === 'admin'   ? 'pages/admin.html'
+                 : 'pages/student.html';
+        window.location.href = dest;
+      },
+      function(err) {
+        showMsg('login-msg', '❌ ' + err, 'error');
+        btn.disabled = false; btn.textContent = 'Login';
+      }
+    );
+  }
+
+  function doSignup() {
+    var name  = document.getElementById('s-name').value.trim();
+    var email = document.getElementById('s-email').value.trim();
+    var pass  = document.getElementById('s-pass').value;
+    var role  = document.getElementById('s-role').value;
+    if (!name || !email || !pass) return showMsg('signup-msg', 'Please fill all fields.', 'error');
+    if (pass.length < 8) return showMsg('signup-msg', 'Password must be at least 8 characters.', 'error');
+    var btn = document.getElementById('btn-signup');
+    btn.disabled = true; btn.textContent = 'Creating account…';
+    pendingEmail = email;
+    cognitoSignUp(name, email, pass, role,
+      function() {
+        showMsg('signup-msg', '✅ Account created! Check your email for a code.', 'success');
+        var vs = document.getElementById('verify-step');
+        vs.style.display = 'flex';
+        btn.disabled = false; btn.textContent = 'Create Account';
+      },
+      function(err) {
+        showMsg('signup-msg', '❌ ' + err, 'error');
+        btn.disabled = false; btn.textContent = 'Create Account';
+      }
+    );
+  }
+
+  function doVerify() {
+    var code = document.getElementById('v-code').value.trim();
+    if (!code) return showMsg('verify-msg', 'Enter the 6-digit code.', 'error');
+    cognitoConfirm(pendingEmail, code,
+      function() {
+        showMsg('verify-msg', '✅ Email verified! You can now login.', 'success');
+        setTimeout(function() { switchTab('login'); }, 1500);
+      },
+      function(err) { showMsg('verify-msg', '❌ ' + err, 'error'); }
+    );
+  }
+
+  // Allow Enter key to submit login
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      var paneLogin  = document.getElementById('pane-login');
+      var paneSignup = document.getElementById('pane-signup');
+      if (paneLogin.style.display !== 'none') doLogin();
+    }
+  });
+</script>
+</body>
+</html>

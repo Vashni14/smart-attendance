@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin Dashboard — Smart Attendance</title>
+  <link rel="stylesheet" href="../css/styles.css">
+</head>
+<body>
+
+<nav class="navbar">
+  <div class="nav-brand">🎓 Smart Attendance</div>
+  <div class="nav-right">
+    <div class="nav-user">
+      <span id="nav-name"></span>
+      <span class="role-badge role-admin">HOD / Admin</span>
+    </div>
+    <button class="btn btn-gray btn-sm" onclick="doLogout()">Logout</button>
+  </div>
+</nav>
+
+<div class="container">
+
+  <div>
+    <div class="page-title">HOD / Admin Dashboard</div>
+    <div class="page-desc">College-wide attendance overview — all subjects, all students.</div>
+  </div>
+
+  <!-- Stats -->
+  <div class="stats-grid">
+    <div class="stat-card blue">
+      <div class="stat-label">Total Lectures</div>
+      <div class="stat-value" id="a-lectures">—</div>
+    </div>
+    <div class="stat-card green">
+      <div class="stat-label">Total Records</div>
+      <div class="stat-value" id="a-records">—</div>
+    </div>
+    <div class="stat-card red">
+      <div class="stat-label">Students &lt;75%</div>
+      <div class="stat-value" id="a-low">—</div>
+      <div class="stat-sub">at risk</div>
+    </div>
+    <div class="stat-card amber">
+      <div class="stat-label">Avg Attendance</div>
+      <div class="stat-value" id="a-avg">—</div>
+    </div>
+  </div>
+
+  <!-- Filters & actions -->
+  <div class="card">
+    <div class="card-header"><h3>🔍 Filter &amp; Export</h3></div>
+    <div style="padding:20px;display:flex;flex-direction:column;gap:14px">
+      <div class="form-row">
+        <div class="form-group">
+          <label>Filter by Subject</label>
+          <select id="filter-sub" onchange="applyFilters()">
+            <option value="">All Subjects</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Filter by Status</label>
+          <select id="filter-status" onchange="applyFilters()">
+            <option value="">All Students</option>
+            <option value="danger">Danger (&lt;60%)</option>
+            <option value="warning">Warning (60–74%)</option>
+            <option value="safe">Safe (≥75%)</option>
+          </select>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-primary" onclick="loadReport()" style="flex:1;width:auto">📊 Load Full Report</button>
+        <button class="btn btn-outline btn-sm" onclick="exportPDF()" style="width:auto">📄 Export PDF</button>
+        <button class="btn btn-gray btn-sm"    onclick="exportCSV()" style="width:auto">📊 Export CSV</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Detention banner -->
+  <div class="warning-banner" id="detention-banner" style="display:none">
+    <span class="icon">🚨</span>
+    <div>
+      <strong id="detention-count"></strong>
+      <div style="font-size:12px;margin-top:4px" id="detention-names"></div>
+    </div>
+  </div>
+
+  <!-- Main table -->
+  <div class="card">
+    <div class="card-header">
+      <h3>👨‍🎓 Student Attendance Summary</h3>
+      <span id="showing-label" class="badge badge-blue">—</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>#</th><th>Student</th><th>Email</th><th>Subject</th><th>Present</th><th>Total</th><th>Percentage</th><th>Status</th></tr>
+        </thead>
+        <tbody id="admin-tbody">
+          <tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:24px">Click "Load Full Report" to begin</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Subject summary -->
+  <div class="card" id="sub-card" style="display:none">
+    <div class="card-header"><h3>📚 Subject-wise Summary</h3></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Subject</th><th>Teacher</th><th>Lectures</th><th>Avg %</th><th>Students &lt;75%</th></tr>
+        </thead>
+        <tbody id="sub-tbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+</div><!-- /container -->
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/auth.js"></script>
+<script>
+  // ── Auth guard ────────────────────────────────────────────────
+  if (!localStorage.getItem('id_token')) {
+    window.location.href = '../index.html';
+  }
+
+  var userEmail = localStorage.getItem('user_email');
+  var userName  = localStorage.getItem('user_name') || 'Admin';
+  var allData   = [];
+  var filtData  = [];
+  var THRESHOLD = CONFIG.ATTENDANCE_WARNING_THRESHOLD || 75;
+
+  document.getElementById('nav-name').textContent = userName;
+
+  function doLogout() { localStorage.clear(); window.location.href = '../index.html'; }
+
+  // ── Load full report ──────────────────────────────────────────
+  async function loadReport() {
+    var tbody = document.getElementById('admin-tbody');
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:24px">Loading…</td></tr>';
+
+    try {
+      var data = await apiCall('/admin-report');
+      allData  = data.records || [];
+
+      document.getElementById('a-lectures').textContent = data.total_lectures || 0;
+      document.getElementById('a-records').textContent  = data.total_records  || 0;
+      document.getElementById('a-avg').textContent      = (data.avg_attendance || 0) + '%';
+      document.getElementById('a-low').textContent      = allData.filter(function(r) { return r.percentage < THRESHOLD; }).length;
+
+      // Detention banner
+      var atRisk = allData.filter(function(r) { return r.percentage < THRESHOLD; });
+      if (atRisk.length) {
+        var names = [];
+        atRisk.forEach(function(r) { if (names.indexOf(r.student_name) === -1) names.push(r.student_name); });
+        document.getElementById('detention-count').textContent = atRisk.length + ' record(s) below ' + THRESHOLD + '% — detention risk!';
+        document.getElementById('detention-names').textContent = 'Students: ' + names.slice(0, 8).join(', ');
+        document.getElementById('detention-banner').style.display = 'flex';
+      } else {
+        document.getElementById('detention-banner').style.display = 'none';
+      }
+
+      // Populate subject filter
+      var subs = [];
+      allData.forEach(function(r) { if (subs.indexOf(r.subject) === -1) subs.push(r.subject); });
+      subs.sort();
+      document.getElementById('filter-sub').innerHTML = '<option value="">All Subjects</option>' +
+        subs.map(function(s) { return '<option value="' + s + '">' + s + '</option>'; }).join('');
+
+      buildSubSummary(subs);
+      document.getElementById('sub-card').style.display = 'block';
+      applyFilters();
+
+    } catch(e) {
+      console.error('loadReport error:', e);
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#dc2626;padding:24px">❌ Error: ' + e.message + '</td></tr>';
+    }
+  }
+
+  // ── Filter ────────────────────────────────────────────────────
+  function applyFilters() {
+    var sub = document.getElementById('filter-sub').value;
+    var st  = document.getElementById('filter-status').value;
+    filtData = allData.filter(function(r) {
+      if (sub && r.subject !== sub) return false;
+      if (st === 'danger'  && r.percentage >= 60) return false;
+      if (st === 'warning' && (r.percentage < 60 || r.percentage >= 75)) return false;
+      if (st === 'safe'    && r.percentage < 75) return false;
+      return true;
+    });
+    document.getElementById('showing-label').textContent = filtData.length + ' record(s)';
+    renderTable();
+  }
+
+  // ── Render table ──────────────────────────────────────────────
+  function renderTable() {
+    var tbody = document.getElementById('admin-tbody');
+    if (!filtData.length) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:24px">No records match the filter</td></tr>';
+      return;
+    }
+    tbody.innerHTML = filtData.map(function(r, i) {
+      var pct  = r.percentage || 0;
+      var c    = pct >= 75 ? 'green' : pct >= 60 ? 'amber' : 'red';
+      var bc   = pct >= 75 ? 'badge-green' : pct >= 60 ? 'badge-amber' : 'badge-red';
+      var stat = pct >= 75 ? 'Safe' : pct >= 60 ? 'Warning' : 'Danger';
+      return '<tr>' +
+        '<td>' + (i + 1) + '</td>' +
+        '<td><strong>' + (r.student_name  || '-') + '</strong></td>' +
+        '<td style="font-size:12px;color:#64748b">' + (r.student_email || '-') + '</td>' +
+        '<td>' + (r.subject || '-') + '</td>' +
+        '<td>' + (r.present || 0) + '</td>' +
+        '<td>' + (r.total   || 0) + '</td>' +
+        '<td><div style="display:flex;align-items:center;gap:8px">' +
+          '<div class="progress-bar-wrap" style="width:60px"><div class="progress-bar ' + c + '" style="width:' + pct + '%"></div></div>' +
+          '<strong>' + pct + '%</strong>' +
+        '</div></td>' +
+        '<td><span class="badge ' + bc + '">' + stat + '</span></td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  // ── Subject summary ───────────────────────────────────────────
+  function buildSubSummary(subs) {
+    document.getElementById('sub-tbody').innerHTML = subs.map(function(sub) {
+      var recs  = allData.filter(function(r) { return r.subject === sub; });
+      var avg   = recs.length ? Math.round(recs.reduce(function(a, r) { return a + r.percentage; }, 0) / recs.length) : 0;
+      var tchr  = recs[0] ? recs[0].teacher_name || '—' : '—';
+      var lects = recs[0] ? recs[0].total || 0 : 0;
+      var lowC  = recs.filter(function(r) { return r.percentage < THRESHOLD; }).length;
+      var b     = avg >= 75 ? 'badge-green' : avg >= 60 ? 'badge-amber' : 'badge-red';
+      return '<tr>' +
+        '<td><strong>' + sub + '</strong></td>' +
+        '<td>' + tchr + '</td>' +
+        '<td>' + lects + '</td>' +
+        '<td><span class="badge ' + b + '">' + avg + '%</span></td>' +
+        '<td>' + (lowC ? '<span class="badge badge-red">' + lowC + ' students</span>' : '<span class="badge badge-green">None</span>') + '</td>' +
+      '</tr>';
+    }).join('');
+  }
+
+  // ── Export CSV ────────────────────────────────────────────────
+  function exportCSV() {
+    if (!filtData.length) return alert('Load the report first.');
+    var rows = [['Name', 'Email', 'Subject', 'Teacher', 'Present', 'Total', '%', 'Status']];
+    filtData.forEach(function(r) {
+      var p = r.percentage || 0;
+      rows.push([r.student_name, r.student_email, r.subject, r.teacher_name, r.present, r.total, p + '%',
+        p >= 75 ? 'Safe' : p >= 60 ? 'Warning' : 'Danger']);
+    });
+    var csv = rows.map(function(r) {
+      return r.map(function(c) { return '"' + (c || '') + '"'; }).join(',');
+    }).join('\n');
+    var a = document.createElement('a');
+    a.href = 'data:text/csv,' + encodeURIComponent(csv);
+    a.download = 'hod-report-' + new Date().toLocaleDateString('en-IN').replace(/\//g, '-') + '.csv';
+    a.click();
+  }
+
+  // ── Export PDF ────────────────────────────────────────────────
+  function exportPDF() {
+    if (!filtData.length) return alert('Load the report first.');
+    var doc   = new window.jspdf.jsPDF('landscape');
+    var today = new Date().toLocaleDateString('en-IN');
+    doc.setFillColor(30, 41, 59); doc.rect(0, 0, 297, 25, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFontSize(15); doc.setFont(undefined, 'bold');
+    doc.text('HOD Attendance Report', 14, 11);
+    doc.setFontSize(9); doc.setFont(undefined, 'normal');
+    doc.text('Generated: ' + today + '  |  Records: ' + filtData.length, 14, 19);
+    var y = 35;
+    doc.setFillColor(243, 244, 246); doc.rect(14, y - 5, 269, 8, 'F');
+    doc.setTextColor(30, 41, 59); doc.setFont(undefined, 'bold'); doc.setFontSize(8);
+    ['#', 'Name', 'Email', 'Subject', 'Present', 'Total', '%', 'Status'].forEach(function(h, i) {
+      doc.text(h, [14, 22, 68, 118, 165, 180, 195, 215][i], y);
+    });
+    y += 5; doc.setFont(undefined, 'normal');
+    filtData.forEach(function(r, i) {
+      if (y > 195) { doc.addPage(); y = 20; }
+      if (i % 2 === 0) { doc.setFillColor(249, 250, 251); doc.rect(14, y - 4, 269, 6, 'F'); }
+      var pct  = r.percentage || 0;
+      var stat = pct >= 75 ? 'Safe' : pct >= 60 ? 'Warning' : 'Danger';
+      var pr, pg, pb;
+      if (pct >= 75) { pr = 22; pg = 163; pb = 74; }
+      else if (pct >= 60) { pr = 217; pg = 119; pb = 6; }
+      else { pr = 220; pg = 38; pb = 38; }
+      doc.setFontSize(7); doc.setTextColor(30, 41, 59);
+      doc.text(String(i + 1),                          14,  y);
+      doc.text((r.student_name  || '').substring(0, 18), 22,  y);
+      doc.text((r.student_email || '').substring(0, 22), 68,  y);
+      doc.text((r.subject       || '').substring(0, 16), 118, y);
+      doc.text(String(r.present || 0),                  165, y);
+      doc.text(String(r.total   || 0),                  180, y);
+      doc.setTextColor(pr, pg, pb); doc.text(pct + '%', 195, y);
+      doc.setTextColor(30, 41, 59); doc.text(stat,      215, y);
+      y += 6;
+    });
+    doc.save('hod-report-' + today.replace(/\//g, '-') + '.pdf');
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Student Dashboard — Smart Attendance</title>
+  <link rel="stylesheet" href="../css/styles.css">
+</head>
+<body>
+
+<nav class="navbar">
+  <div class="nav-brand">🎓 Smart Attendance</div>
+  <div class="nav-right">
+    <div class="nav-user">
+      <span id="nav-name"></span>
+      <span class="role-badge role-student">Student</span>
+    </div>
+    <button class="btn btn-gray btn-sm" onclick="doLogout()">Logout</button>
+  </div>
+</nav>
+
+<div class="container">
+
+  <div>
+    <div class="page-title">Student Dashboard</div>
+    <div class="page-desc">Scan the teacher's QR code to mark attendance. Track your subject-wise percentage below.</div>
+  </div>
+
+  <!-- Low attendance warning -->
+  <div class="warning-banner" id="low-banner" style="display:none">
+    <span class="icon">⚠️</span>
+    <span id="low-msg"></span>
+  </div>
+
+  <!-- ── Stats summary ── -->
+  <div class="card">
+    <div class="card-header">
+      <h3>📊 My Attendance Summary</h3>
+      <button class="btn btn-gray btn-sm" onclick="loadStats()">🔄 Refresh</button>
+    </div>
+    <div style="padding:20px;display:flex;flex-direction:column;gap:16px">
+      <div class="stats-grid">
+        <div class="stat-card blue">
+          <div class="stat-label">Total Classes</div>
+          <div class="stat-value" id="s-total">—</div>
+        </div>
+        <div class="stat-card green">
+          <div class="stat-label">Present</div>
+          <div class="stat-value" id="s-present">—</div>
+        </div>
+        <div class="stat-card red">
+          <div class="stat-label">Absent</div>
+          <div class="stat-value" id="s-absent">—</div>
+        </div>
+        <div class="stat-card" id="s-pct-card">
+          <div class="stat-label">Overall %</div>
+          <div class="stat-value" id="s-pct">—</div>
+        </div>
+      </div>
+
+      <div>
+        <div style="font-size:11px;font-weight:600;color:#64748b;text-transform:uppercase;letter-spacing:.5px;margin-bottom:10px">
+          Subject-wise Breakdown
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Subject</th><th>Present</th><th>Total</th><th>Percentage</th><th>Status</th></tr>
+            </thead>
+            <tbody id="subject-tbody">
+              <tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:20px">Click Refresh to load</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Mark Attendance ── -->
+  <div class="card">
+    <div class="card-header"><h3>📱 Mark Attendance</h3></div>
+    <div style="padding:20px;display:flex;flex-direction:column;gap:14px">
+      <div class="alert alert-info" id="auto-msg" style="display:none">🔄 Marking attendance automatically…</div>
+      <div class="alert" id="mark-msg"></div>
+
+      <!-- QR scanner -->
+      <div id="reader" style="width:100%;max-width:320px;margin:0 auto"></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn btn-primary" id="btn-scan" onclick="startScan()">📷 Start Camera Scan</button>
+        <button class="btn btn-gray"    id="btn-stop" style="display:none" onclick="stopScan()">⏹ Stop Camera</button>
+      </div>
+
+      <div class="divider"><span>OR enter manually</span></div>
+
+      <div class="form-group">
+        <label>Lecture ID (from teacher)</label>
+        <input type="text" id="manual-lid" placeholder="e.g. Cloud_Computing-1776927566741">
+      </div>
+      <button class="btn btn-success" onclick="markManual()">✅ Mark Attendance</button>
+    </div>
+  </div>
+
+  <!-- ── History ── -->
+  <div class="card">
+    <div class="card-header">
+      <h3>📜 Attendance History</h3>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-gray btn-sm" onclick="loadHistory()">🔄 Refresh</button>
+        <button class="btn btn-outline btn-sm" onclick="exportPDF()">📄 Export PDF</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>#</th><th>Subject</th><th>Teacher</th><th>Date</th><th>Time</th><th>Status</th></tr>
+        </thead>
+        <tbody id="history-tbody">
+          <tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:20px">Click Refresh to load</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+</div><!-- /container -->
+
+<script src="https://cdn.jsdelivr.net/npm/amazon-cognito-identity-js/dist/amazon-cognito-identity.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="../js/config.js"></script>
+<script src="../js/auth.js"></script>
+<script>
+  // ── Auth guard ───────────────────────────────────────────────
+  if (!localStorage.getItem('id_token')) {
+    window.location.href = '../index.html';
+  }
+
+  var userEmail = localStorage.getItem('user_email');
+  var userName  = localStorage.getItem('user_name') || 'Student';
+  var histData  = [];
+  var qrScanner = null;
+  var THRESHOLD = CONFIG.ATTENDANCE_WARNING_THRESHOLD || 75;
+
+  document.getElementById('nav-name').textContent = userName;
+
+  function doLogout() { localStorage.clear(); window.location.href = '../index.html'; }
+
+  // ── Alert helper ─────────────────────────────────────────────
+  function showMsg(text, type) {
+    var el = document.getElementById('mark-msg');
+    el.textContent = text;
+    el.className = 'alert alert-' + type + ' show';
+  }
+
+  // ── Load stats ───────────────────────────────────────────────
+  async function loadStats() {
+    var tbody = document.getElementById('subject-tbody');
+    try {
+      var data = await apiCall('/get-stats?student_id=' + encodeURIComponent(userEmail));
+
+      document.getElementById('s-total').textContent   = data.total_classes  || 0;
+      document.getElementById('s-present').textContent = data.total_present  || 0;
+      document.getElementById('s-absent').textContent  = data.total_absent   || 0;
+
+      var pct  = data.overall_percentage || 0;
+      document.getElementById('s-pct').textContent = pct + '%';
+      var card = document.getElementById('s-pct-card');
+      card.className = 'stat-card ' + (pct >= THRESHOLD ? 'green' : pct >= 60 ? 'amber' : 'red');
+
+      var subs = data.subjects || [];
+      var low  = subs.filter(function(s) { return s.percentage < THRESHOLD; });
+      if (low.length > 0) {
+        document.getElementById('low-msg').textContent =
+          '⚠️ Low attendance in: ' + low.map(function(s) { return s.subject + ' (' + s.percentage + '%)'; }).join(', ') +
+          '. Minimum ' + THRESHOLD + '% required. Detention risk!';
+        document.getElementById('low-banner').style.display = 'flex';
+      } else {
+        document.getElementById('low-banner').style.display = 'none';
+      }
+
+      if (!subs.length) {
+        tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#94a3b8;padding:20px">No classes recorded yet</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = subs.map(function(s) {
+        var c = s.percentage >= THRESHOLD ? 'green' : s.percentage >= 60 ? 'amber' : 'red';
+        var b = s.percentage >= THRESHOLD ? 'badge-green' : s.percentage >= 60 ? 'badge-amber' : 'badge-red';
+        var t = s.percentage >= THRESHOLD ? 'Safe' : s.percentage >= 60 ? 'Warning' : 'Danger';
+        return '<tr>' +
+          '<td><strong>' + s.subject + '</strong></td>' +
+          '<td>' + s.present + '</td>' +
+          '<td>' + s.total + '</td>' +
+          '<td><div style="display:flex;align-items:center;gap:8px">' +
+            '<div class="progress-bar-wrap" style="width:80px"><div class="progress-bar ' + c + '" style="width:' + s.percentage + '%"></div></div>' +
+            '<strong>' + s.percentage + '%</strong>' +
+          '</div></td>' +
+          '<td><span class="badge ' + b + '">' + t + '</span></td>' +
+        '</tr>';
+      }).join('');
+
+    } catch(e) {
+      console.error('loadStats error:', e);
+      tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#dc2626;padding:20px">❌ ' + e.message + '</td></tr>';
+    }
+  }
+
+  // ── Load history ─────────────────────────────────────────────
+  // BUG FIX: original had ScanIndexForward:false in Lambda causing silent failure.
+  // That is fixed in the Lambda. Frontend also now shows errors clearly.
+  async function loadHistory() {
+    var tbody = document.getElementById('history-tbody');
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:20px">Loading…</td></tr>';
+    try {
+      var data = await apiCall('/get-attendance?student_id=' + encodeURIComponent(userEmail));
+      histData = data.records || [];
+
+      if (!histData.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#94a3b8;padding:20px">No attendance records yet</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = histData.map(function(r, i) {
+        // marked_at from Lambda: "26/04/2025, 10:32:15 am" (en-IN locale)
+        var parts = (r.marked_at || '').split(', ');
+        var dateStr = parts[0] || r.date || '-';
+        var timeStr = parts[1] || '-';
+        return '<tr>' +
+          '<td>' + (i + 1) + '</td>' +
+          '<td><strong>' + (r.subject || '-') + '</strong></td>' +
+          '<td>' + (r.teacher_name || '-') + '</td>' +
+          '<td>' + dateStr + '</td>' +
+          '<td style="font-size:12px;color:#64748b">' + timeStr + '</td>' +
+          '<td><span class="badge badge-green">Present</span></td>' +
+        '</tr>';
+      }).join('');
+
+    } catch(e) {
+      console.error('loadHistory error:', e);
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#dc2626;padding:20px">❌ Error: ' + e.message + '</td></tr>';
+    }
+  }
+
+  // ── Mark attendance ──────────────────────────────────────────
+  async function markAttendance(lid) {
+    document.getElementById('auto-msg').style.display = 'none';
+    showMsg('⏳ Marking attendance…', 'info');
+    try {
+      var data = await apiCall('/mark-attendance', 'POST', {
+        student_id:    userEmail,
+        student_name:  userName,
+        student_email: userEmail,
+        lecture_id:    lid,
+      });
+      showMsg('✅ ' + (data.message || 'Attendance marked!'), 'success');
+      loadStats();
+      loadHistory();
+    } catch(e) {
+      showMsg('❌ ' + e.message, 'error');
+    }
+  }
+
+  function markManual() {
+    var lid = document.getElementById('manual-lid').value.trim();
+    if (!lid) return showMsg('Enter a Lecture ID first.', 'error');
+    markAttendance(lid);
+  }
+
+  // ── QR Scanner ───────────────────────────────────────────────
+  function startScan() {
+    document.getElementById('btn-scan').style.display = 'none';
+    document.getElementById('btn-stop').style.display = 'inline-flex';
+    qrScanner = new Html5Qrcode('reader');
+    qrScanner.start(
+      { facingMode: 'environment' },
+      { fps: 10, qrbox: 240 },
+      function(decoded) {
+        try {
+          var u   = new URL(decoded);
+          var lid = u.searchParams.get('lecture_id');
+          if (lid) { stopScan(); markAttendance(lid); }
+          else showMsg('Not a valid attendance QR code.', 'error');
+        } catch(e) {
+          showMsg('Could not read QR code.', 'error');
+        }
+      },
+      function() {} // ongoing scan — ignore individual frame errors
+    ).catch(function(e) {
+      showMsg('Camera error: ' + e, 'error');
+      stopScan();
+    });
+  }
+
+  function stopScan() {
+    if (qrScanner) qrScanner.stop().catch(function() {});
+    qrScanner = null;
+    document.getElementById('btn-scan').style.display = 'inline-flex';
+    document.getElementById('btn-stop').style.display = 'none';
+  }
+
+  // ── Auto-mark from URL param ─────────────────────────────────
+  (function() {
+    var autoLid = new URLSearchParams(window.location.search).get('lecture_id');
+    if (autoLid) {
+      document.getElementById('auto-msg').style.display = 'block';
+      markAttendance(autoLid);
+      history.replaceState({}, '', window.location.pathname);
+    }
+  })();
+
+  // ── Export PDF ───────────────────────────────────────────────
+  function exportPDF() {
+    if (!histData.length) return alert('Load history first.');
+    var doc   = new window.jspdf.jsPDF();
+    var today = new Date().toLocaleDateString('en-IN');
+    doc.setFillColor(30, 41, 59); doc.rect(0, 0, 210, 30, 'F');
+    doc.setTextColor(255, 255, 255); doc.setFontSize(16); doc.setFont(undefined, 'bold');
+    doc.text('Smart Attendance Report', 14, 13);
+    doc.setFontSize(10); doc.setFont(undefined, 'normal');
+    doc.text('Student: ' + userName + '  |  Date: ' + today, 14, 23);
+    var y = 42;
+    doc.setTextColor(30, 41, 59); doc.setFillColor(243, 244, 246); doc.rect(14, y - 6, 182, 8, 'F');
+    doc.setFont(undefined, 'bold'); doc.setFontSize(9);
+    ['#', 'Subject', 'Teacher', 'Date', 'Status'].forEach(function(h, i) {
+      doc.text(h, [14, 22, 80, 135, 170][i], y);
+    });
+    y += 6; doc.setFont(undefined, 'normal');
+    histData.forEach(function(r, i) {
+      if (y > 270) { doc.addPage(); y = 20; }
+      if (i % 2 === 0) { doc.setFillColor(249, 250, 251); doc.rect(14, y - 5, 182, 7, 'F'); }
+      doc.setFontSize(8); doc.setTextColor(30, 41, 59);
+      doc.text(String(i + 1), 14, y);
+      doc.text((r.subject || '').substring(0, 28), 22, y);
+      doc.text((r.teacher_name || '').substring(0, 22), 80, y);
+      doc.text(r.date || '', 135, y);
+      doc.setTextColor(22, 163, 74); doc.text('Present', 170, y);
+      y += 7;
+    });
+    doc.save('attendance-' + userName.replace(/ /g, '_') + '-' + today + '.pdf');
+  }
+
+  // ── Init ─────────────────────────────────────────────────────
+  window.onload = function() { loadStats(); loadHistory(); };
+</script>
+</body>
+</html>
